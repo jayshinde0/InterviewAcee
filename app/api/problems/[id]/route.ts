@@ -1,107 +1,89 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getDatabase } from '@/lib/database/connection'
-import { Collections } from '@/lib/database/models'
-import { ObjectId } from 'mongodb'
-import fs from 'fs'
-import path from 'path'
+import { fetchProblemsByTag, fetchProblemDetail, parseProblemContent } from '@/lib/leetcode-api'
+
+const SUPPORTED_TAGS = ['array', 'string', 'linked-list']
+
+/**
+ * Find a problem's titleSlug by its numeric frontend ID.
+ * Searches across all supported tag categories.
+ */
+async function findSlugById(id: number): Promise<{ slug: string; category: string } | null> {
+  const results = await Promise.allSettled(
+    SUPPORTED_TAGS.map(tag => fetchProblemsByTag(tag, 100))
+  )
+
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i]
+    if (r.status === 'rejected') continue
+    const match = r.value.problems.find(p => parseInt(p.frontendQuestionId) === id)
+    if (match) {
+      const tag = SUPPORTED_TAGS[i]
+      return {
+        slug: match.titleSlug,
+        category: tag.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase()),
+      }
+    }
+  }
+  return null
+}
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id: rawId } = await params
+
+  if (!rawId) {
+    return NextResponse.json({ error: 'Missing problem ID' }, { status: 400 })
+  }
+
   try {
-    const { id: problemId } = await params
+    // Support both numeric ID and titleSlug
+    const numericId = parseInt(rawId)
+    let slug: string
+    let category = ''
 
-    if (!problemId) {
-      return NextResponse.json(
-        { error: 'Missing problem ID' },
-        { status: 400 }
-      )
-    }
-
-    let problem: any = null
-    let usingFallback = false
-
-    // Skip MongoDB entirely for now - use local JSON files
-    console.warn('Using local JSON files only (MongoDB overloaded)')
-    usingFallback = true
-    
-    // Load from local JSON files
-    try {
-      const arrayFilePath = path.join(process.cwd(), 'data', 'array.json')
-      const arrayContent = fs.readFileSync(arrayFilePath, 'utf8')
-      const arrayData = JSON.parse(arrayContent)
-      
-      problem = arrayData.problems?.find((p: any) => p.id === parseInt(problemId))
-      
-      if (!problem) {
-        // Try detailed-problems.json
-        const detailedFilePath = path.join(process.cwd(), 'data', 'detailed-problems.json')
-        const detailedContent = fs.readFileSync(detailedFilePath, 'utf8')
-        const detailedData = JSON.parse(detailedContent)
-        
-        // Search through all categories
-        for (const category of detailedData.categories || []) {
-          const foundProblem = category.problems?.find((p: any) => p.id === parseInt(problemId))
-          if (foundProblem) {
-            problem = foundProblem
-            break
-          }
-        }
+    if (!isNaN(numericId)) {
+      const found = await findSlugById(numericId)
+      if (!found) {
+        return NextResponse.json({ error: 'Problem not found' }, { status: 404 })
       }
-    } catch (jsonError) {
-      console.error('Error loading problem from JSON:', jsonError)
+      slug = found.slug
+      category = found.category
+    } else {
+      // rawId is already a slug
+      slug = rawId
     }
 
-    if (!problem) {
-      return NextResponse.json(
-        { error: 'Problem not found' },
-        { status: 404 }
-      )
+    const detail = await fetchProblemDetail(slug)
+    const { description, examples, constraints } = parseProblemContent(detail.content || '')
+
+    const getSnippet = (langSlug: string) =>
+      detail.codeSnippets?.find(s => s.langSlug === langSlug)?.code ?? ''
+
+    const problem = {
+      id: parseInt(detail.questionFrontendId),
+      title: detail.title,
+      titleSlug: detail.titleSlug,
+      difficulty: detail.difficulty,
+      category: category || detail.topicTags?.[0]?.name || '',
+      status: 'unsolved' as const,
+      description,
+      examples,
+      constraints,
+      hints: detail.hints ?? [],
+      cppTemplate: getSnippet('cpp'),
+      javaTemplate: getSnippet('java'),
+      pythonTemplate: getSnippet('python3'),
+      testCases: [], // LeetCode doesn't expose test cases via public API
     }
 
-    // Convert problem to the format expected by the frontend
-    const formattedProblem = usingFallback ? {
-      id: problem.id,
-      title: problem.title,
-      category: 'Array',
-      difficulty: problem.difficulty,
-      status: problem.status || 'unsolved',
-      description: problem.description,
-      examples: problem.examples || [],
-      constraints: problem.constraints || [],
-      testCases: problem.testCases || [],
-      hint: problem.description
-    } : {
-      id: parseInt(problemId),
-      title: problem.title,
-      category: 'Array',
-      difficulty: problem.difficultyLevel === 'easy' ? 'Easy' : 
-                 problem.difficultyLevel === 'medium' ? 'Medium' : 'Hard',
-      status: 'unsolved',
-      description: problem.description,
-      examples: [
-        {
-          input: problem.sampleInput,
-          output: problem.sampleOutput,
-          explanation: problem.problemStatement
-        }
-      ],
-      constraints: problem.constraints ? [problem.constraints] : [],
-      testCases: problem.testCases || [],
-      hint: problem.problemStatement
-    }
-
-    return NextResponse.json({ 
-      problem: formattedProblem,
-      success: true,
-      source: usingFallback ? 'json' : 'mongodb'
-    })
+    return NextResponse.json({ problem, success: true, source: 'leetcode' })
   } catch (error) {
     console.error('Error fetching problem:', error)
     return NextResponse.json(
       { error: 'Failed to fetch problem' },
-      { status: 500 }
+      { status: 502 }
     )
   }
 }

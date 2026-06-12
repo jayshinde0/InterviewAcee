@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 
-const GEMINI_API_KEY = 'AIzaSyBo55GjHIWqohapAH7wK2KRc2DsH-rShEI'
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || ''
+if (!GEMINI_API_KEY) {
+  console.warn('GEMINI_API_KEY is not set in environment variables')
+}
 const genAI = new GoogleGenerativeAI(GEMINI_API_KEY)
 
 export async function POST(request: NextRequest) {
@@ -15,11 +18,14 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const model = genAI.getGenerativeModel({ model: 'gemini-pro' })
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' })
 
     let prompt = ''
     
     switch (type) {
+      case 'code_execution':
+        prompt = generateCodeExecutionPrompt(data)
+        break
       case 'interview_feedback':
         prompt = generateInterviewFeedbackPrompt(data)
         break
@@ -43,6 +49,17 @@ export async function POST(request: NextRequest) {
     const response = await result.response
     const text = response.text()
 
+    // For code_execution, parse and return structured JSON
+    if (type === 'code_execution') {
+      try {
+        const jsonMatch = text.match(/```json\s*([\s\S]*?)```/) || text.match(/(\{[\s\S]*\})/)
+        const parsed = JSON.parse(jsonMatch ? jsonMatch[1] : text)
+        return NextResponse.json({ result: parsed, type })
+      } catch {
+        return NextResponse.json({ result: { output: text, overview: '' }, type })
+      }
+    }
+
     return NextResponse.json({
       feedback: text,
       type: type,
@@ -59,6 +76,33 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     )
   }
+}
+
+function generateCodeExecutionPrompt(data: any): string {
+  const { problemStatement, code, language, input } = data
+
+  return `You are acting as a compiler and code execution engine. Analyze the following code carefully and respond ONLY with a valid JSON object — no markdown, no explanation outside the JSON.
+
+Problem Statement:
+${problemStatement}
+
+Language: ${language}
+
+User Code:
+\`\`\`${language}
+${code}
+\`\`\`
+
+Input provided by user:
+${input || '(no input provided)'}
+
+Respond with exactly this JSON structure:
+{
+  "output": "<the exact output that would be produced if this code were compiled and run with the given input — include any errors, exceptions, or compilation failures as they would appear in a terminal>",
+  "overview": "<2-4 sentence overview of what the code does, its correctness for the problem, time/space complexity if relevant, and one concrete improvement suggestion if applicable>"
+}
+
+Be precise about the output. If the code has a compilation error, show the compiler error. If it has a runtime error, show the exception. If it produces correct output, show that output.`
 }
 
 function generateInterviewFeedbackPrompt(data: any): string {

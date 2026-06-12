@@ -110,7 +110,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" className="w-full justify-start space-x-3 px-3">
               <Avatar className="w-8 h-8">
-                <AvatarImage src="/placeholder.svg" />
+                <AvatarImage src={user?.avatar || undefined} />
                 <AvatarFallback>
                   {user?.firstName?.[0]}
                   {user?.lastName?.[0]}

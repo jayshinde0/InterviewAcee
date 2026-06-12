@@ -228,7 +228,7 @@ export default function ProfilePage() {
             <div className="flex items-center space-x-4">
               <div className="relative">
                 <Avatar className="w-20 h-20 cursor-pointer hover:opacity-80 transition-opacity" onClick={isEditing ? triggerImageUpload : undefined}>
-                  <AvatarImage src={profileImage || "/placeholder.svg"} />
+                  <AvatarImage src={profileImage || undefined} />
                   <AvatarFallback className="text-lg">
                     {formData.firstName?.[0] || user.firstName?.[0]}
                     {formData.lastName?.[0] || user.lastName?.[0]}
