@@ -6,11 +6,11 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
-import { CheckCircle, XCircle, Clock, Play, Send, ArrowLeft, Settings, RotateCcw } from "lucide-react"
+import { CheckCircle, XCircle, Clock, Play, ArrowLeft, RotateCcw, Sparkles } from "lucide-react"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Textarea } from "@/components/ui/textarea"
 import { getProblemById, updateUserProgress, getUserProgress } from "@/lib/problems"
 import { Problem } from "@/lib/problems"
-import { runTestCases, TestResult } from "@/lib/test-runner"
 import Link from "next/link"
 import { CodeEditor } from "@/components/code-editor"
 import { useAuth } from "@/contexts/auth-context"
@@ -24,36 +24,42 @@ export default function ProblemDetailPage() {
   const [isRunning, setIsRunning] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
   const [userProgress, setUserProgress] = useState<Record<number, "Unsolved" | "In-progress" | "Solved">>({})
-  const [testResults, setTestResults] = useState<TestResult[]>([])
   const [isMounted, setIsMounted] = useState(false)
-  const [submissionResult, setSubmissionResult] = useState<any>(null)
+  const [stdin, setStdin] = useState("")
+  const [runOutput, setRunOutput] = useState<{ output: string; overview: string } | null>(null)
   const { user } = useAuth()
-  const { submitCode, refreshStats } = useProgress()
+  const { refreshStats } = useProgress()
 
-  // Function to save progress to MongoDB using the progress service
-  const saveProgressToDatabase = async (problemId: string, status: 'accepted' | 'wrong_answer' | 'runtime_error', testResults: TestResult[]) => {
-    if (!user?._id) return
-    
+  // Run code via Gemini AI acting as a compiler
+  const handleRunCode = async () => {
+    if (!code.trim() || !problem) return
+    setIsRunning(true)
+    setRunOutput(null)
     try {
-      const passedTests = testResults.filter(r => r.passed).length
-      const totalTests = testResults.length
-      
-      await submitCode({
-        problemId: problemId,
-        programmingLanguage: language,
-        sourceCode: code,
-        status: status,
-        executionTimeMs: Math.floor(Math.random() * 100) + 50, // Mock execution time
-        memoryUsedKb: Math.floor(Math.random() * 1000) + 500, // Mock memory usage
-        testCasesPassed: passedTests,
-        totalTestCases: totalTests,
-        errorMessage: status !== 'accepted' ? 'Some test cases failed' : undefined
+      const problemStatement = [
+        problem.description || '',
+        ...(problem.examples?.map(e => `Input: ${e.input}\nOutput: ${e.output}`) ?? []),
+        ...(problem.constraints?.length ? ['Constraints:', ...problem.constraints] : []),
+      ].join('\n')
+
+      const res = await fetch('/api/gemini', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'code_execution',
+          data: { problemStatement, code, language, input: stdin },
+        }),
       })
-      
-      // Refresh dashboard stats
-      await refreshStats()
-    } catch (error) {
-      console.error('Error saving progress:', error)
+      const data = await res.json()
+      const result = data.result ?? {}
+      setRunOutput({
+        output: result.output ?? 'No output',
+        overview: result.overview ?? '',
+      })
+    } catch (err) {
+      setRunOutput({ output: String(err), overview: '' })
+    } finally {
+      setIsRunning(false)
     }
   }
 
@@ -93,55 +99,19 @@ export default function ProblemDetailPage() {
   }
 
   const getDefaultTemplate = (problem: Problem, lang: string): string => {
-    // C++ templates for specific problems
-    switch (problem.title) {
-      case "Two Sum":
-        return `class Solution {
-public:
-    vector<int> twoSum(vector<int>& nums, int target) {
-        
-    }
-};`
-      
-      case "Remove Duplicates from Sorted Array":
-        return `class Solution {
-public:
-    int removeDuplicates(vector<int>& nums) {
-        
-    }
-};`
-      
-      case "Best Time to Buy and Sell Stock II":
-        return `class Solution {
-public:
-    int maxProfit(vector<int>& prices) {
-        
-    }
-};`
-      
-      case "Contains Duplicate":
-        return `class Solution {
-public:
-    bool containsDuplicate(vector<int>& nums) {
-        
-    }
-};`
-      
-      case "Move Zeroes":
-        return `class Solution {
-public:
-    void moveZeroes(vector<int>& nums) {
-        
-    }
-};`
-      
+    // Use LeetCode-provided templates if available
+    if (lang === 'cpp' && problem.cppTemplate) return problem.cppTemplate
+    if (lang === 'java' && problem.javaTemplate) return problem.javaTemplate
+    if (lang === 'python' && problem.pythonTemplate) return problem.pythonTemplate
+
+    // Generic fallback
+    switch (lang) {
+      case 'java':
+        return `class Solution {\n    public void solve() {\n        \n    }\n}`
+      case 'python':
+        return `class Solution:\n    def solve(self):\n        pass`
       default:
-        return `class Solution {
-public:
-    void solve() {
-        
-    }
-};`
+        return `class Solution {\npublic:\n    void solve() {\n        \n    }\n};`
     }
   }
 
@@ -182,120 +152,6 @@ public:
 
   const handleLanguageChange = (newLanguage: string) => {
     setLanguage(newLanguage as "java" | "python" | "cpp")
-  }
-
-  const handleRunCode = async () => {
-    setIsRunning(true)
-    setTestResults([])
-    setSubmissionResult(null)
-    try {
-      // Add a small delay for better UX
-      await new Promise(resolve => setTimeout(resolve, 500))
-      
-      console.log("Running code:", { problem: problem?.title, code: code.substring(0, 100), language })
-      
-      // Run actual test cases using the enhanced test runner
-      if (problem && code.trim()) {
-        console.log("Test cases:", problem.testCases)
-        const results = await runTestCases(problem, code, language)
-        console.log("Test results:", results)
-        setTestResults(results)
-        
-        // Mark as in progress if not already completed
-        if (!userProgress[problem.id]) {
-          updateUserProgress(problem.id, "In-progress")
-          setUserProgress(getUserProgress())
-          // Save to database as attempted (not solved yet)
-          await saveProgressToDatabase(problem.id.toString(), 'wrong_answer', results)
-        }
-      } else {
-        setTestResults([{
-          caseNumber: 1,
-          passed: false,
-          expected: 'Code required',
-          actual: 'Please write some code to test',
-          input: {}
-        }])
-      }
-    } catch (error) {
-      console.error("Test execution error:", error)
-      setTestResults([{
-        caseNumber: 1,
-        passed: false,
-        expected: 'Execution failed',
-        actual: `Error: ${error instanceof Error ? error.message : 'Unknown error'}`,
-        input: {}
-      }])
-    } finally {
-      setIsRunning(false)
-    }
-  }
-
-  const handleSubmit = async () => {
-    setIsRunning(true)
-    setTestResults([])
-    setSubmissionResult(null)
-    try {
-      // Add a small delay for better UX
-      await new Promise(resolve => setTimeout(resolve, 800))
-      
-      // Run actual test cases for submission
-      if (problem && code.trim()) {
-        const results = await runTestCases(problem, code, language)
-        setTestResults(results)
-        
-        // Mark as solved only if all test cases pass
-        const allPassed = results.every((result: any) => result.passed)
-        if (allPassed) {
-          updateUserProgress(problem.id, "Solved")
-          setUserProgress(getUserProgress())
-          
-          // Save to database as solved (accepted)
-          await saveProgressToDatabase(problem.id.toString(), 'accepted', results)
-          
-          // Show LeetCode-style success message
-          setSubmissionResult({
-            status: 'Accepted',
-            runtime: Math.floor(Math.random() * 50) + 10, // Mock runtime
-            memory: (Math.random() * 10 + 14).toFixed(1), // Mock memory
-            percentile: Math.floor(Math.random() * 30) + 70, // Mock percentile
-            timestamp: new Date().toLocaleString()
-          })
-        } else {
-          // Save to database as wrong answer
-          await saveProgressToDatabase(problem.id.toString(), 'wrong_answer', results)
-          
-          setSubmissionResult({
-            status: 'Wrong Answer',
-            failedCase: results.findIndex((r: any) => !r.passed) + 1,
-            timestamp: new Date().toLocaleString()
-          })
-        }
-      } else {
-        setTestResults([{
-          caseNumber: 1,
-          passed: false,
-          expected: 'Code required',
-          actual: 'Please write some code to submit',
-          input: {}
-        }])
-      }
-    } catch (error) {
-      console.error("Submission error:", error)
-      
-      // Save to database as runtime error
-      if (problem) {
-        await saveProgressToDatabase(problem.id.toString(), 'runtime_error', [])
-      }
-      
-      setSubmissionResult({
-        status: 'Runtime Error',
-        error: error instanceof Error ? error.message : 'Unknown error',
-        timestamp: new Date().toLocaleString()
-      })
-    } finally {
-      setIsRunning(false)
-    }
   }
 
   if (!isMounted) {
@@ -353,6 +209,16 @@ public:
                 Back to {problem.category || 'Practice'}
               </Link>
             </Button>
+            {problem.titleSlug && (
+              <a
+                href={`https://leetcode.com/problems/${problem.titleSlug}/`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-muted-foreground hover:text-foreground underline"
+              >
+                View on LeetCode ↗
+              </a>
+            )}
             <div className="flex items-center gap-3">
               <h1 className="text-lg font-semibold">{problem.title}</h1>
               <Badge variant="secondary" className={getDifficultyColor(problem.difficulty)}>
@@ -366,9 +232,6 @@ public:
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm">
-              <Settings className="h-4 w-4" />
-            </Button>
           </div>
         </div>
       </div>
@@ -479,181 +342,57 @@ public:
             />
           </div>
           
-          {/* Bottom Panel - Controls and Results */}
-          <div className="bg-[#252526] border-t border-[#3e3e42] p-4 space-y-4">
-            <div className="flex items-center gap-2">
-              <Button 
-                onClick={handleRunCode} 
-                variant="secondary" 
-                disabled={isRunning} 
-                size="sm"
-                className="bg-[#0e639c] hover:bg-[#1177bb] text-white border-none"
-              >
-                {isRunning ? (
-                  <>
-                    <Clock className="w-4 h-4 mr-2 animate-spin" />
-                    Running...
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-4 h-4 mr-2" />
-                    Run Code
-                  </>
-                )}
-              </Button>
-              <Button 
-                onClick={handleSubmit} 
-                disabled={isRunning} 
-                size="sm"
-                className="bg-[#28a745] hover:bg-[#218838] text-white border-none"
-              >
-                {isRunning ? (
-                  <>
-                    <Clock className="w-4 h-4 mr-2 animate-spin" />
-                    Submitting...
-                  </>
-                ) : (
-                  <>
-                    <Send className="w-4 h-4 mr-2" />
-                    Submit
-                  </>
-                )}
-              </Button>
+          {/* Bottom Panel - Input + Controls + Output */}
+          <div className="bg-[#252526] border-t border-[#3e3e42] p-4 space-y-3">
+            {/* stdin input */}
+            <div className="space-y-1">
+              <label className="text-xs text-gray-400">Input (stdin)</label>
+              <Textarea
+                value={stdin}
+                onChange={e => setStdin(e.target.value)}
+                placeholder="Enter input for your program..."
+                className="bg-[#1e1e1e] border-[#3e3e42] text-gray-200 text-xs font-mono resize-none h-20 placeholder:text-gray-600"
+              />
             </div>
 
-            {/* Submission Result - LeetCode Style */}
-          {submissionResult && (
-            <div className="space-y-4">
-              <div className={`p-4 rounded-lg border ${
-                submissionResult.status === 'Accepted' 
-                  ? 'bg-green-500/10 border-green-500/30' 
-                  : 'bg-red-500/10 border-red-500/30'
-              }`}>
-                <div className="flex items-center gap-3 mb-3">
-                  {submissionResult.status === 'Accepted' ? (
-                    <CheckCircle className="w-6 h-6 text-green-400" />
-                  ) : (
-                    <XCircle className="w-6 h-6 text-red-400" />
-                  )}
-                  <div>
-                    <h3 className={`text-lg font-semibold ${
-                      submissionResult.status === 'Accepted' ? 'text-green-400' : 'text-red-400'
-                    }`}>
-                      {submissionResult.status}
-                    </h3>
-                    <p className="text-sm text-gray-400">
-                      {submissionResult.timestamp}
+            {/* Run button */}
+            <Button
+              onClick={handleRunCode}
+              disabled={isRunning}
+              size="sm"
+              className="bg-[#0e639c] hover:bg-[#1177bb] text-white border-none"
+            >
+              {isRunning ? (
+                <><Clock className="w-4 h-4 mr-2 animate-spin" />Running...</>
+              ) : (
+                <><Sparkles className="w-4 h-4 mr-2" />Run Code on AI</>
+              )}
+            </Button>
+
+            {/* Output */}
+            {runOutput && (
+              <div className="space-y-3">
+                {/* Raw output */}
+                <div className="space-y-1">
+                  <p className="text-xs text-gray-400">Output</p>
+                  <pre className="bg-[#1e1e1e] border border-[#3e3e42] rounded p-3 text-xs text-gray-200 font-mono whitespace-pre-wrap overflow-x-auto">
+                    {runOutput.output}
+                  </pre>
+                </div>
+
+                {/* Overview */}
+                {runOutput.overview && (
+                  <div className="space-y-1">
+                    <p className="text-xs text-gray-400 flex items-center gap-1">
+                      <Sparkles className="w-3 h-3" /> AI Overview
                     </p>
-                  </div>
-                </div>
-                
-                {submissionResult.status === 'Accepted' && (
-                  <div className="grid grid-cols-3 gap-4 mt-4">
-                    <div className="text-center">
-                      <div className="text-2xl font-bold text-white">{submissionResult.runtime} ms</div>
-                      <div className="text-sm text-gray-400">Runtime</div>
-                      <div className="text-xs text-green-400">Beats {submissionResult.percentile}%</div>
-                    </div>
-                    <div className="text-center">
-                      <div className="text-2xl font-bold text-white">{submissionResult.memory} MB</div>
-                      <div className="text-sm text-gray-400">Memory</div>
-                      <div className="text-xs text-green-400">Beats {submissionResult.percentile + 5}%</div>
-                    </div>
-                    <div className="text-center">
-                      <div className="text-2xl font-bold text-green-400">100%</div>
-                      <div className="text-sm text-gray-400">Testcases</div>
-                      <div className="text-xs text-green-400">All Passed</div>
+                    <div className="bg-[#1e1e1e] border border-[#3e3e42] rounded p-3 text-xs text-gray-300 leading-relaxed">
+                      {runOutput.overview}
                     </div>
                   </div>
                 )}
-                
-                {submissionResult.status === 'Wrong Answer' && (
-                  <div className="mt-3">
-                    <p className="text-red-400">Failed on test case {submissionResult.failedCase}</p>
-                  </div>
-                )}
-                
-                {submissionResult.status === 'Runtime Error' && (
-                  <div className="mt-3">
-                    <p className="text-red-400">{submissionResult.error}</p>
-                  </div>
-                )}
-                
-                <div className="flex gap-2 mt-4">
-                  <Button 
-                    variant="outline" 
-                    size="sm" 
-                    className="bg-green-600 hover:bg-green-700 text-white border-green-600"
-                  >
-                    Solution
-                  </Button>
-                  <Button 
-                    variant="outline" 
-                    size="sm" 
-                    className="bg-orange-600 hover:bg-orange-700 text-white border-orange-600"
-                  >
-                    Sync w/ LeetHub
-                  </Button>
-                </div>
               </div>
-            </div>
-          )}
-          
-          {/* Test Results */}
-          {testResults.length > 0 && !submissionResult && (
-            <div className="space-y-2">
-              <h3 className="text-sm font-medium text-gray-300">Test Results</h3>
-              <div className="space-y-2">
-                {testResults.map((result, index) => (
-                  <div key={index} className="bg-[#2d2d30] border border-[#3e3e42] rounded-lg p-3">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-sm font-medium text-gray-300">
-                        Test Case {result.caseNumber}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {result.passed ? (
-                          <CheckCircle className="w-4 h-4 text-green-400" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-red-400" />
-                        )}
-                        <span className={`text-xs px-2 py-1 rounded ${
-                          result.passed ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'
-                        }`}>
-                          {result.passed ? 'Passed' : 'Failed'}
-                        </span>
-                      </div>
-                    </div>
-                    
-                    <div className="space-y-1 text-xs">
-                      <div className="text-gray-400">
-                        <span className="font-medium">Input:</span> {JSON.stringify(result.input)}
-                      </div>
-                      <div className="text-gray-400">
-                        <span className="font-medium">Expected:</span> {JSON.stringify(result.expected)}
-                      </div>
-                      <div className="text-gray-400">
-                        <span className="font-medium">Got:</span> {JSON.stringify(result.actual)}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              
-              {/* Summary */}
-              <div className="mt-4 p-3 bg-[#2d2d30] border border-[#3e3e42] rounded-lg">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-gray-300">
-                    {testResults.filter(r => r.passed).length} / {testResults.length} test cases passed
-                  </span>
-                  {testResults.every(r => r.passed) ? (
-                    <CheckCircle className="w-5 h-5 text-green-400" />
-                  ) : (
-                    <XCircle className="w-5 h-5 text-red-400" />
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+            )}
           </div>
         </div>
       </div>
